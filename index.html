@@ -1,0 +1,1389 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Momentbooth — Virtual Photobooth</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --grain: 0.04; }
+  * { -webkit-tap-highlight-color: transparent; }
+  body { font-family: 'Inter', sans-serif; background:#1a1614; overflow-x:hidden; }
+  .display { font-family: 'Fraunces', serif; }
+  /* Warm film-strip inspired texture backdrop */
+  .stage-bg {
+    background:
+      radial-gradient(1200px 600px at 15% -10%, rgba(255,214,170,.12), transparent 60%),
+      radial-gradient(1000px 500px at 110% 20%, rgba(196,160,255,.10), transparent 60%),
+      linear-gradient(160deg, #1f1a17 0%, #171310 100%);
+  }
+  /* Flash overlay */
+  #flash { position:fixed; inset:0; background:#fff; opacity:0; pointer-events:none; z-index:80; }
+  @keyframes flashAnim { 0%{opacity:0} 8%{opacity:.95} 100%{opacity:0} }
+  .flash-go { animation: flashAnim .45s ease-out; }
+  /* Countdown pop */
+  @keyframes pop { 0%{transform:scale(.4);opacity:0} 30%{transform:scale(1.15);opacity:1} 100%{transform:scale(1);opacity:1} }
+  .count-pop { animation: pop .4s cubic-bezier(.2,.8,.2,1); }
+  .fade-in { animation: fadeIn .5s ease both; }
+  @keyframes fadeIn { from{opacity:0; transform:translateY(8px)} to{opacity:1; transform:translateY(0)} }
+  /* recording dot */
+  @keyframes blink { 50%{opacity:.25} }
+  .rec-dot { animation: blink 1s infinite; }
+  video { transform: scaleX(-1); } /* mirror preview like a real photobooth */
+  .swatch.active { outline:3px solid #e8b84b; outline-offset:2px; }
+  .layout-btn.active { border-color:#e8b84b; background:rgba(232,184,75,.12); }
+  .timer-btn.active { border-color:#e8b84b; background:rgba(232,184,75,.14); color:#f4d58a; }
+  #flashToggle.on { border-color:#e8b84b; background:rgba(232,184,75,.18); color:#f4d58a; }
+  #mirrorCam.on { color:#f4d58a; }
+  .photo-crop-btn { opacity:0; }
+  .group:hover .photo-crop-btn { opacity:1; }
+  @media (hover: none) { .photo-crop-btn { opacity:1; } }
+  .sticker { position:absolute; touch-action:none; cursor:grab; user-select:none; }
+  .sticker.selected { outline:2px dashed #e8b84b; outline-offset:2px; }
+  .handle { position:absolute; width:22px; height:22px; right:-11px; bottom:-11px; background:#e8b84b;
+    border:2px solid #1a1614; border-radius:50%; cursor:nwse-resize; touch-action:none; }
+  .rotate { position:absolute; width:22px; height:22px; left:-11px; bottom:-11px; background:#5ab0e0;
+    border:2px solid #1a1614; border-radius:50%; display:flex; align-items:center; justify-content:center;
+    color:#fff; font-size:12px; cursor:grab; touch-action:none; line-height:1; }
+  .del { position:absolute; width:22px; height:22px; right:-11px; top:-11px; background:#e05a5a;
+    color:#fff; border-radius:50%; display:flex; align-items:center; justify-content:center;
+    font-size:14px; cursor:pointer; line-height:1; }
+  ::-webkit-scrollbar{width:8px;height:8px} ::-webkit-scrollbar-thumb{background:#443b35;border-radius:8px}
+  /* crop modal */
+  .cropH { position:absolute; width:18px; height:18px; background:#e8b84b; border:2px solid #1a1614;
+    border-radius:50%; touch-action:none; }
+  .cropH[data-h="nw"]{ left:-9px; top:-9px; cursor:nwse-resize; }
+  .cropH[data-h="ne"]{ right:-9px; top:-9px; cursor:nesw-resize; }
+  .cropH[data-h="sw"]{ left:-9px; bottom:-9px; cursor:nesw-resize; }
+  .cropH[data-h="se"]{ right:-9px; bottom:-9px; cursor:nwse-resize; }
+  .shape-btn.active { border-color:#e8b84b; background:rgba(232,184,75,.14); }
+  .checker { background-image:
+      linear-gradient(45deg,#2a2420 25%,transparent 25%),
+      linear-gradient(-45deg,#2a2420 25%,transparent 25%),
+      linear-gradient(45deg,transparent 75%,#2a2420 75%),
+      linear-gradient(-45deg,transparent 75%,#2a2420 75%);
+    background-size:20px 20px; background-position:0 0,0 10px,10px -10px,-10px 0; background-color:#221d19; }
+</style>
+</head>
+<body class="stage-bg min-h-screen text-stone-100">
+
+<div id="flash"></div>
+
+<!-- ============ CROP MODAL (stiker) ============ -->
+<div id="cropModal" class="hidden fixed inset-0 z-[90] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="bg-stone-900 border border-white/10 rounded-2xl w-full max-w-md p-5 fade-in">
+    <h3 id="cropTitle" class="display text-xl font-semibold mb-1">Crop stiker</h3>
+    <p class="text-xs text-stone-400 mb-4">Geser & ubah ukuran kotak, lalu pilih bentuk.</p>
+
+    <!-- area crop: gambar + overlay kotak seleksi -->
+    <div id="cropStage" class="relative mx-auto rounded-xl overflow-hidden select-none checker" style="touch-action:none;">
+      <img id="cropImg" class="block max-w-full pointer-events-none" style="transform:none;" />
+      <!-- dim luar seleksi -->
+      <div id="cropBox" class="absolute border-2 border-amber-300 box-border" style="touch-action:none; cursor:move;">
+        <div class="cropH" data-h="nw"></div><div class="cropH" data-h="ne"></div>
+        <div class="cropH" data-h="sw"></div><div class="cropH" data-h="se"></div>
+      </div>
+      <div id="cropOvalRing" class="hidden absolute border-2 border-amber-300/70 rounded-full pointer-events-none"></div>
+    </div>
+
+    <!-- pilih bentuk -->
+    <div class="flex gap-2 mt-4">
+      <button data-shape="rect" class="shape-btn active flex-1 py-2 rounded-xl border-2 border-white/15 text-sm font-medium transition">▭ Persegi</button>
+      <button data-shape="oval" class="shape-btn flex-1 py-2 rounded-xl border-2 border-white/15 text-sm font-medium transition">⬭ Lingkaran</button>
+    </div>
+
+    <div class="flex gap-2 mt-4">
+      <button id="cropCancel" class="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 font-semibold text-sm transition">Batal</button>
+      <button id="cropApply" class="flex-1 py-2.5 rounded-xl bg-amber-300 text-stone-900 font-bold text-sm hover:bg-amber-200 transition">Tempel stiker</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ HEADER ============ -->
+<header class="max-w-6xl mx-auto px-5 pt-7 pb-2 flex items-center justify-between">
+  <div class="flex items-center gap-3">
+    <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-300 to-rose-400 flex items-center justify-center shadow-lg">
+      <span class="text-lg">✦</span>
+    </div>
+    <div>
+      <h1 class="display text-2xl leading-none font-black tracking-tight">Momentbooth</h1>
+      <p class="text-[11px] text-stone-400 tracking-widest uppercase">virtual photobooth</p>
+    </div>
+  </div>
+  <div class="text-[11px] text-stone-400 hidden sm:block">4 foto · 1 video · tanpa server</div>
+</header>
+
+<!-- ============ SCREEN 1: CAMERA ============ -->
+<main id="screen-camera" class="max-w-3xl mx-auto px-5 pb-16 pt-4">
+  <div class="rounded-3xl overflow-hidden bg-black/40 border border-white/10 shadow-2xl relative">
+    <!-- live preview -->
+    <div class="relative bg-black aspect-[4/3] overflow-hidden">
+      <video id="preview" autoplay playsinline muted class="w-full h-full object-cover"></video>
+
+      <!-- permission / error state -->
+      <div id="camState" class="absolute inset-0 flex flex-col items-center justify-center text-center px-6 bg-black/70">
+        <div class="w-14 h-14 rounded-full border-2 border-amber-300/60 flex items-center justify-center mb-4 text-2xl">📷</div>
+        <p id="camStateTitle" class="display text-xl font-semibold mb-1">Menyalakan kamera…</p>
+        <p id="camStateMsg" class="text-sm text-stone-400 max-w-xs">Izinkan akses kamera untuk mulai sesi foto.</p>
+        <button id="retryCam" class="hidden mt-4 px-5 py-2 rounded-full bg-amber-300 text-stone-900 font-semibold text-sm">Coba lagi</button>
+      </div>
+
+      <!-- recording indicator -->
+      <div id="recBadge" class="hidden absolute top-4 left-4 flex items-center gap-2 bg-black/60 backdrop-blur px-3 py-1.5 rounded-full text-xs font-semibold">
+        <span class="w-2.5 h-2.5 rounded-full bg-red-500 rec-dot"></span> REC
+      </div>
+
+      <!-- shot progress -->
+      <div id="shotBadge" class="hidden absolute top-4 right-4 bg-black/60 backdrop-blur px-3 py-1.5 rounded-full text-xs font-semibold">
+        Foto <span id="shotNum">1</span>/4
+      </div>
+
+      <!-- zoom control -->
+      <div class="absolute bottom-4 left-4 flex items-center gap-2 bg-black/55 backdrop-blur px-3 py-2 rounded-full">
+        <button id="wideCam" class="hidden px-2 py-0.5 rounded-full bg-white/15 hover:bg-amber-300 hover:text-stone-900 text-xs font-bold transition">0.5×</button>
+        <button id="zoomOut" class="w-6 h-6 flex items-center justify-center text-lg leading-none hover:text-amber-300 transition">−</button>
+        <input id="zoomSlider" type="range" min="1" max="4" step="0.1" value="1" class="w-24 accent-amber-300" />
+        <button id="zoomIn" class="w-6 h-6 flex items-center justify-center text-lg leading-none hover:text-amber-300 transition">+</button>
+        <span id="zoomLabel" class="text-xs font-semibold w-8 text-center">1.0×</span>
+      </div>
+
+      <!-- switch camera + mirror toggle -->
+      <div class="absolute bottom-4 right-4 flex gap-2">
+        <button id="mirrorCam" class="flex items-center gap-1.5 bg-black/55 backdrop-blur hover:bg-black/70 px-3 py-2 rounded-full text-xs font-semibold transition active:scale-95">
+          <span>🪞</span> <span id="mirrorLabel">Mirror</span>
+        </button>
+        <button id="switchCam" class="flex items-center gap-1.5 bg-black/55 backdrop-blur hover:bg-black/70 px-3 py-2 rounded-full text-xs font-semibold transition active:scale-95">
+          <span>🔄</span> <span id="camLabel">Depan</span>
+        </button>
+      </div>
+
+      <!-- big countdown -->
+      <div id="countWrap" class="hidden absolute inset-0 flex items-center justify-center">
+        <span id="countNum" class="display text-[9rem] font-black text-white drop-shadow-2xl"></span>
+      </div>
+    </div>
+
+    <!-- timer selector -->
+    <div class="px-5 pt-4 flex items-center gap-3 flex-wrap">
+      <span class="text-xs text-stone-400 font-medium">Timer per foto:</span>
+      <div id="timerOpts" class="flex gap-2">
+        <button data-sec="3" class="timer-btn active px-3.5 py-1.5 rounded-full border-2 border-white/15 text-sm font-semibold transition">3 dtk</button>
+        <button data-sec="5" class="timer-btn px-3.5 py-1.5 rounded-full border-2 border-white/15 text-sm font-semibold transition">5 dtk</button>
+        <button data-sec="8" class="timer-btn px-3.5 py-1.5 rounded-full border-2 border-white/15 text-sm font-semibold transition">8 dtk</button>
+        <button data-sec="10" class="timer-btn px-3.5 py-1.5 rounded-full border-2 border-white/15 text-sm font-semibold transition">10 dtk</button>
+      </div>
+
+      <!-- flash toggle -->
+      <button id="flashToggle" class="ml-auto flex items-center gap-2 px-3.5 py-1.5 rounded-full border-2 border-white/15 text-sm font-semibold transition" aria-pressed="false">
+        <span id="flashIcon">⚡</span>
+        <span>Flash: <span id="flashState">Off</span></span>
+      </button>
+    </div>
+
+    <!-- controls -->
+    <div class="p-5 flex items-center justify-between gap-4 bg-gradient-to-t from-black/40 to-transparent">
+      <p class="text-sm text-stone-300 leading-snug">
+        <span class="display text-lg font-semibold block">Siap berpose?</span>
+        Video di balik layar direkam otomatis selama sesi.
+      </p>
+      <button id="startBtn" disabled
+        class="shrink-0 px-7 py-3.5 rounded-full bg-amber-300 text-stone-900 font-bold shadow-lg disabled:opacity-40 disabled:cursor-not-allowed hover:bg-amber-200 transition active:scale-95">
+        Mulai Foto
+      </button>
+    </div>
+  </div>
+
+  <p class="text-center text-xs text-stone-500 mt-5">Semua proses berjalan di perangkat Anda. Tidak ada foto yang diunggah ke mana pun.</p>
+</main>
+
+<!-- ============ SCREEN 2: EDITOR ============ -->
+<main id="screen-editor" class="hidden max-w-6xl mx-auto px-5 pb-24 pt-4">
+  <div class="grid lg:grid-cols-[1fr_340px] gap-8">
+
+    <!-- LEFT: frame preview -->
+    <div class="flex flex-col items-center">
+      <div class="mb-4 flex items-center gap-3 self-start">
+        <button id="backBtn" class="text-sm text-stone-400 hover:text-stone-200 flex items-center gap-1">← Ulangi</button>
+      </div>
+
+      <!-- the frame that becomes the downloaded image -->
+      <div id="frameWrap" class="relative rounded-lg shadow-2xl" style="touch-action:none;">
+        <div id="frame" class="relative flex flex-col gap-3 p-4 pb-14 rounded-lg" style="background:#ffffff; width:320px;">
+          <!-- photos injected here -->
+          <div id="photoGrid" class="grid gap-3"></div>
+          <!-- caption -->
+          <div id="frameCaption" class="text-center display font-semibold text-sm" style="color:#6b5f57;">Momentbooth · <span id="dateLabel"></span></div>
+          <!-- stickers overlay lives on top (absolute) -->
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT: controls -->
+    <aside class="space-y-6">
+
+      <!-- video preview -->
+      <section class="bg-white/5 border border-white/10 rounded-2xl p-4 fade-in">
+        <h3 class="display text-lg font-semibold mb-3">Video balik layar</h3>
+        <!-- frame video mengikuti warna frame photobooth -->
+        <div id="videoFrame" class="rounded-xl p-3 pb-8 transition-colors" style="background:#faf7f2;">
+          <video id="btsVideo" controls playsinline class="w-full rounded-lg bg-black aspect-video object-cover" style="transform:none;"></video>
+          <div id="videoCaption" class="text-center display font-semibold text-xs mt-2" style="color:#6b5f57;">Behind the scenes</div>
+        </div>
+        <button id="downloadVideo" class="mt-3 w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/15 font-semibold text-sm transition">⬇ Download Video</button>
+      </section>
+
+      <!-- layout -->
+      <section class="bg-white/5 border border-white/10 rounded-2xl p-4">
+        <h3 class="display text-lg font-semibold mb-3">Tata letak</h3>
+        <div class="grid grid-cols-2 gap-3">
+          <button data-layout="strip" class="layout-btn active border-2 border-white/15 rounded-xl p-3 flex flex-col items-center gap-2 transition">
+            <div class="flex flex-col gap-1"><span class="w-6 h-2 bg-stone-300 rounded-sm"></span><span class="w-6 h-2 bg-stone-300 rounded-sm"></span><span class="w-6 h-2 bg-stone-300 rounded-sm"></span><span class="w-6 h-2 bg-stone-300 rounded-sm"></span></div>
+            <span class="text-xs font-medium">Strip 1×4</span>
+          </button>
+          <button data-layout="grid" class="layout-btn border-2 border-white/15 rounded-xl p-3 flex flex-col items-center gap-2 transition">
+            <div class="grid grid-cols-2 gap-1"><span class="w-4 h-3 bg-stone-300 rounded-sm"></span><span class="w-4 h-3 bg-stone-300 rounded-sm"></span><span class="w-4 h-3 bg-stone-300 rounded-sm"></span><span class="w-4 h-3 bg-stone-300 rounded-sm"></span></div>
+            <span class="text-xs font-medium">Grid 2×2</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- frame color -->
+      <section class="bg-white/5 border border-white/10 rounded-2xl p-4">
+        <h3 class="display text-lg font-semibold mb-3">Warna frame</h3>
+        <div id="palette" class="flex flex-wrap gap-3"></div>
+
+        <div class="flex items-center gap-3 mt-4 pt-4 border-t border-white/10">
+          <!-- color wheel: native color input -->
+          <label class="flex items-center gap-2 cursor-pointer text-sm font-medium">
+            <span id="wheelSwatch" class="w-9 h-9 rounded-full border border-black/20 shadow relative overflow-hidden"
+              style="background:conic-gradient(red,#ff0,#0f0,#0ff,#00f,#f0f,red);"></span>
+            <span>Color wheel</span>
+            <input id="colorWheel" type="color" value="#e8b84b" class="sr-only" />
+          </label>
+
+          <!-- eyedropper: ambil warna dari foto -->
+          <button id="eyedropBtn" class="ml-auto flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-medium transition">
+            <span>💧</span> Eyedropper
+          </button>
+        </div>
+        <p id="eyedropHint" class="hidden text-[11px] text-amber-300/90 mt-2">Klik salah satu foto untuk mengambil warnanya…</p>
+      </section>
+
+      <!-- stickers -->
+      <section class="bg-white/5 border border-white/10 rounded-2xl p-4">
+        <h3 class="display text-lg font-semibold mb-1">Stiker</h3>
+        <p class="text-xs text-stone-400 mb-3">Unggah PNG, crop dulu (persegi/lingkaran), lalu geser, putar & ubah ukurannya.</p>
+        <label class="block w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/15 font-semibold text-sm text-center cursor-pointer transition">
+          + Upload Stiker
+          <input id="stickerInput" type="file" accept="image/png,image/*" multiple class="hidden" />
+        </label>
+        <p class="text-[11px] text-stone-500 mt-2">Kuning: ukuran · Biru: putar · Merah: hapus.</p>
+      </section>
+
+      <!-- download -->
+      <button id="downloadPhoto" class="w-full py-3.5 rounded-2xl bg-amber-300 text-stone-900 font-bold shadow-lg hover:bg-amber-200 transition active:scale-95">
+        ⬇ Download Foto (PNG)
+      </button>
+    </aside>
+  </div>
+</main>
+
+<footer class="text-center text-xs text-stone-600 pb-8">Dibuat dengan HTML · Canvas · MediaRecorder API</footer>
+
+<script>
+/* =========================================================================
+   MOMENTBOOTH — single-file virtual photobooth
+   Alur: kamera → 4 foto (dg countdown & flash) + rekam video → editor.
+   Semua di sisi klien. Tidak ada dependency selain Tailwind (CDN).
+   ========================================================================= */
+
+const $ = (s) => document.querySelector(s);
+
+// ---- Global state --------------------------------------------------------
+const state = {
+  stream: null,           // MediaStream kamera
+  recorder: null,         // MediaRecorder untuk video balik layar
+  chunks: [],             // potongan data video
+  videoBlob: null,        // hasil rekaman final
+  photos: [],             // 4 data URL foto (versi tampil, bisa sudah di-crop)
+  originals: [],          // salinan foto asli (sumber utk crop ulang)
+  layout: 'strip',        // 'strip' | 'grid'
+  timerSec: 3,            // durasi countdown per foto
+  flashOn: false,         // toggle flash (torch fisik + screen flash)
+  torchTrack: null,       // video track yg mendukung torch (bila ada)
+  torchSupported: false,
+  facing: 'user',         // 'user' (depan) | 'environment' (belakang)
+  mirror: true,           // mirror preview & hasil foto (bisa di-toggle manual)
+  zoom: 1,                // faktor zoom (native bila didukung, else digital)
+  zoomNative: false,      // apakah kamera mendukung zoom optik/native
+  zoomMax: 4,
+  wideDeviceId: null,     // deviceId lensa ultra-wide (bila terdeteksi)
+  onWide: false,          // sedang memakai lensa wide?
+  mainDeviceId: null,     // deviceId kamera belakang utama
+  frameColor: '#ffffff',
+  captionColor: '#6b5f57',
+  stickers: [],           // {el, x, y, w, ratio, img}
+  selected: null,
+};
+
+// ---- Warna frame (nama + hex background + warna caption yg kontras) ------
+const COLORS = [
+  { name:'Soft White',    bg:'#faf7f2', cap:'#6b5f57' },
+  { name:'Soft Pink',     bg:'#f7d9df', cap:'#8a5560' },
+  { name:'Pastel Blue',   bg:'#d4e4f2', cap:'#4d6b86' },
+  { name:'Sage Green',    bg:'#d6e2cf', cap:'#5b6b4c' },
+  { name:'Butter Yellow', bg:'#f6ebc4', cap:'#8a7530' },
+  { name:'Lavender',      bg:'#e3dcf2', cap:'#645786' },
+  { name:'Peach',         bg:'#fadfce', cap:'#95674a' },
+  { name:'Mint',          bg:'#cdeae0', cap:'#437264' },
+  { name:'Lilac Grey',    bg:'#e4e0e6', cap:'#6d6472' },
+  { name:'Powder Blue',   bg:'#cfe6ea', cap:'#3f6c73' },
+];
+
+/* =========================================================================
+   1. KAMERA
+   ========================================================================= */
+async function initCamera() {
+  const stateBox = $('#camState');
+  try {
+    // Hentikan stream lama dulu (penting saat berpindah kamera).
+    if (state.stream) state.stream.getTracks().forEach(t => t.stop());
+    state.torchTrack = null; state.torchSupported = false;
+
+    state.stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: state.facing }, width:{ideal:1280}, height:{ideal:960} },
+      audio: true, // audio ikut direkam ke video balik layar
+    });
+    const v = $('#preview');
+    v.srcObject = state.stream;
+    // Default: kamera depan di-mirror (selfie), belakang tidak — tapi bisa
+    // di-override manual lewat tombol Mirror.
+    state.mirror = (state.facing === 'user');
+    applyMirror();
+    $('#camLabel').textContent = state.facing === 'user' ? 'Depan' : 'Belakang';
+
+    stateBox.classList.add('hidden');
+    $('#startBtn').disabled = false;
+    detectTorch(); // cek apakah perangkat mendukung lampu flash fisik
+    setupZoom();   // reset & konfigurasi zoom untuk kamera aktif
+  } catch (err) {
+    stateBox.classList.remove('hidden');
+    $('#camStateTitle').textContent = 'Kamera tidak dapat diakses';
+    $('#camStateMsg').textContent =
+      err.name === 'NotAllowedError'
+        ? 'Izin kamera ditolak. Aktifkan izin di pengaturan browser lalu coba lagi.'
+        : 'Pastikan tidak ada aplikasi lain yang memakai kamera, lalu coba lagi.';
+    $('#retryCam').classList.remove('hidden');
+  }
+}
+$('#retryCam').addEventListener('click', initCamera);
+
+// Terapkan status mirror ke preview + perbarui label tombol.
+// Memakai applyZoom agar transform mirror & zoom tidak saling menimpa.
+function applyMirror() {
+  $('#mirrorLabel').textContent = state.mirror ? 'Mirror' : 'Normal';
+  $('#mirrorCam').classList.toggle('on', state.mirror);
+  applyZoom(state.zoom); // gabungkan ulang mirror + zoom
+}
+
+// Toggle mirror manual (berlaku utk kamera depan & belakang).
+$('#mirrorCam').addEventListener('click', () => {
+  state.mirror = !state.mirror;
+  applyMirror();
+});
+
+// Ganti kamera depan ⇄ belakang.
+$('#switchCam').addEventListener('click', async () => {
+  state.facing = state.facing === 'user' ? 'environment' : 'user';
+  state.onWide = false; // reset mode wide saat ganti kamera
+  $('#switchCam').disabled = true;
+  await initCamera();
+  $('#switchCam').disabled = false;
+});
+
+/* ---- FLASH: torch fisik (bila didukung) + screen flash ---------------- */
+// Deteksi kemampuan torch pada track video aktif.
+function detectTorch() {
+  try {
+    const track = state.stream.getVideoTracks()[0];
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (caps && caps.torch) {
+      state.torchTrack = track;
+      state.torchSupported = true;
+    }
+  } catch { /* abaikan: sebagian browser tak punya getCapabilities */ }
+}
+
+// Nyalakan/matikan torch fisik (async, hanya jika didukung).
+async function setTorch(on) {
+  if (!state.torchSupported || !state.torchTrack) return;
+  try {
+    await state.torchTrack.applyConstraints({ advanced: [{ torch: on }] });
+  } catch { /* perangkat menolak; screen flash tetap jalan */ }
+}
+
+/* ---- ZOOM: native (optik) bila didukung, else digital (CSS transform) --- */
+let zoomTrack = null, zoomCaps = null;
+function setupZoom() {
+  state.zoom = 1;
+  state.zoomNative = false;
+  zoomTrack = null; zoomCaps = null;
+  let wideViaZoom = false;
+  try {
+    const track = state.stream.getVideoTracks()[0];
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (caps && caps.zoom && caps.zoom.max > caps.zoom.min) {
+      // Zoom native didukung: pakai rentang asli perangkat.
+      state.zoomNative = true;
+      zoomTrack = track; zoomCaps = caps.zoom;
+      state.zoomMax = Math.min(caps.zoom.max, 5);
+      const slider = $('#zoomSlider');
+      // Bila perangkat mengekspos zoom < 1× (ultra-wide via zoom), izinkan.
+      slider.min = caps.zoom.min; slider.max = state.zoomMax;
+      slider.step = caps.zoom.step || 0.1; slider.value = Math.max(1, caps.zoom.min);
+      wideViaZoom = caps.zoom.min < 1;
+    } else {
+      // Fallback zoom digital 1×–4× (tak bisa < 1× tanpa lensa fisik).
+      state.zoomMax = 4;
+      const slider = $('#zoomSlider');
+      slider.min = 1; slider.max = 4; slider.step = 0.1; slider.value = 1;
+    }
+  } catch { /* getCapabilities tak ada → tetap pakai digital */ }
+
+  applyZoom(Math.max(1, parseFloat($('#zoomSlider').value) || 1));
+  updateWideButton(wideViaZoom);
+}
+
+// Tombol wide hanya relevan di kamera belakang. Aktif bila:
+//  (a) zoom native menyediakan faktor < 1×, atau
+//  (b) perangkat punya kamera ultra-wide terpisah (deviceId berbeda).
+async function updateWideButton(wideViaZoom) {
+  const btn = $('#wideCam');
+  const isBack = state.facing === 'environment';
+  state.wideDeviceId = null;
+
+  let hasWideDevice = false;
+  if (isBack) {
+    try {
+      const devs = (await navigator.mediaDevices.enumerateDevices())
+        .filter(d => d.kind === 'videoinput');
+      // Heuristik: cari label yg mengindikasikan ultra-wide.
+      const wide = devs.find(d => /ultra|wide|0\.5|0,5/i.test(d.label));
+      const cur = state.stream.getVideoTracks()[0].getSettings().deviceId;
+      if (wide && wide.deviceId && wide.deviceId !== cur) {
+        state.wideDeviceId = wide.deviceId;
+        state.mainDeviceId = cur;
+        hasWideDevice = true;
+      }
+    } catch { /* label kosong bila izin device belum penuh */ }
+  }
+
+  const canWide = isBack && (wideViaZoom || hasWideDevice);
+  btn.classList.toggle('hidden', !canWide);
+  btn.textContent = state.onWide ? '1×' : '0.5×';
+}
+
+// Aktifkan/nonaktifkan lensa wide.
+$('#wideCam').addEventListener('click', async () => {
+  const isBack = state.facing === 'environment';
+  if (!isBack) return;
+
+  // Kasus (a): zoom native bisa < 1× → cukup set zoom.
+  if (state.zoomNative && zoomCaps && zoomCaps.min < 1) {
+    const target = state.onWide ? 1 : Math.max(zoomCaps.min, 0.5);
+    state.onWide = !state.onWide;
+    applyZoom(target);
+    $('#wideCam').textContent = state.onWide ? '1×' : '0.5×';
+    return;
+  }
+
+  // Kasus (b): pindah ke device kamera ultra-wide terpisah.
+  const targetId = state.onWide ? state.mainDeviceId : state.wideDeviceId;
+  if (!targetId) return;
+  try {
+    if (state.stream) state.stream.getTracks().forEach(t => t.stop());
+    state.stream = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: { exact: targetId }, width:{ideal:1280}, height:{ideal:960} },
+      audio: true,
+    });
+    $('#preview').srcObject = state.stream;
+    state.onWide = !state.onWide;
+    applyMirror();
+    detectTorch();
+    // jangan panggil setupZoom penuh agar tak menimpa mode wide; cukup label
+    $('#wideCam').textContent = state.onWide ? '1×' : '0.5×';
+    $('#zoomSlider').value = 1; applyZoom(1);
+  } catch { /* gagal berpindah lensa */ }
+});
+
+// Terapkan zoom: native lewat constraint, digital lewat scale pada preview.
+function applyZoom(z) {
+  state.zoom = z;
+  $('#zoomLabel').textContent = z.toFixed(1) + '×';
+  if (state.zoomNative && zoomTrack) {
+    zoomTrack.applyConstraints({ advanced: [{ zoom: z }] }).catch(()=>{});
+    // preview tak perlu di-scale (kamera sudah zoom optik)
+    $('#preview').style.transform = state.mirror ? 'scaleX(-1)' : 'none';
+  } else {
+    // Zoom digital: perbesar preview via CSS (gabung dg mirror bila aktif).
+    const mir = state.mirror ? ' scaleX(-1)' : '';
+    $('#preview').style.transform = `scale(${z})${mir}`;
+  }
+}
+
+$('#zoomSlider').addEventListener('input', (e) => applyZoom(parseFloat(e.target.value)));
+$('#zoomIn').addEventListener('click', () => stepZoom(+0.5));
+$('#zoomOut').addEventListener('click', () => stepZoom(-0.5));
+function stepZoom(delta) {
+  const slider = $('#zoomSlider');
+  const min = parseFloat(slider.min), max = parseFloat(slider.max);
+  const z = Math.max(min, Math.min(max, state.zoom + delta));
+  slider.value = z; applyZoom(z);
+}
+
+// Toggle tombol flash di UI.
+$('#flashToggle').addEventListener('click', () => {
+  state.flashOn = !state.flashOn;
+  const btn = $('#flashToggle');
+  btn.classList.toggle('on', state.flashOn);
+  btn.setAttribute('aria-pressed', String(state.flashOn));
+  $('#flashState').textContent = state.flashOn ? 'On' : 'Off';
+  $('#flashIcon').textContent = state.flashOn ? '⚡' : '⚡';
+});
+
+/* =========================================================================
+   2. SESI FOTO + REKAM VIDEO (fitur utama)
+   ---------------------------------------------------------------------------
+   Sinkronisasi: MediaRecorder mulai TEPAT sebelum foto pertama, dan berhenti
+   setelah foto ke-4. Foto diambil dari <video> live ke <canvas> offscreen.
+   ========================================================================= */
+function pickMime() {
+  // Prioritaskan mp4 bila didukung (Safari), fallback ke WebM (Chrome/FF).
+  const cands = ['video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'];
+  return cands.find(t => MediaRecorder.isTypeSupported(t)) || '';
+}
+
+function startRecording() {
+  state.chunks = [];
+  const mime = pickMime();
+  state.recorder = new MediaRecorder(state.stream, mime ? { mimeType: mime } : undefined);
+  state.recorder.ondataavailable = (e) => { if (e.data.size) state.chunks.push(e.data); };
+  state.recorder.onstop = () => {
+    // Gabungkan chunks jadi satu Blob video final.
+    const type = state.recorder.mimeType || 'video/webm';
+    state.videoBlob = new Blob(state.chunks, { type });
+  };
+  state.recorder.start();
+  $('#recBadge').classList.remove('hidden');
+}
+
+function stopRecording() {
+  return new Promise((resolve) => {
+    if (!state.recorder || state.recorder.state === 'inactive') return resolve();
+    state.recorder.onstop = () => {
+      const type = state.recorder.mimeType || 'video/webm';
+      state.videoBlob = new Blob(state.chunks, { type });
+      resolve();
+    };
+    state.recorder.stop();
+    $('#recBadge').classList.add('hidden');
+  });
+}
+
+// Ambil satu frame dari <video> ke data URL.
+function capturePhoto() {
+  const v = $('#preview');
+  const c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  const ctx = c.getContext('2d');
+  // Bila preview di-mirror, balikkan lagi agar hasil foto sesuai tampilan.
+  if (state.mirror) {
+    ctx.translate(c.width, 0);
+    ctx.scale(-1, 1);
+  }
+  // Zoom digital: crop bagian tengah sesuai faktor zoom lalu regangkan penuh.
+  // (Zoom native sudah "menyatu" di frame video, jadi tak perlu crop lagi.)
+  const z = state.zoomNative ? 1 : state.zoom;
+  const sw = c.width / z, sh = c.height / z;
+  const sx = (c.width - sw) / 2, sy = (c.height - sh) / 2;
+  ctx.drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.95);
+}
+
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+
+async function runCountdown(n) {
+  const wrap = $('#countWrap'), num = $('#countNum');
+  wrap.classList.remove('hidden');
+  for (let i = n; i >= 1; i--) {
+    num.textContent = i;
+    num.classList.remove('count-pop'); void num.offsetWidth; num.classList.add('count-pop');
+    await wait(1000);
+  }
+  wrap.classList.add('hidden');
+}
+
+function doFlash() {
+  const f = $('#flash');
+  f.classList.remove('flash-go'); void f.offsetWidth; f.classList.add('flash-go');
+}
+
+// Screen flash bertahan (fill light): nyalakan layar putih penuh selama jepret.
+// Berguna untuk kamera depan yang tidak memiliki torch fisik.
+function screenFlashOn() {
+  const f = $('#flash');
+  f.classList.remove('flash-go');   // hentikan animasi shutter agar tak bentrok
+  f.style.transition = 'opacity .12s ease';
+  f.style.opacity = '0.98';
+}
+function screenFlashOff() {
+  const f = $('#flash');
+  f.style.opacity = '0';
+  // bersihkan style inline setelah transisi supaya doFlash() normal lagi
+  setTimeout(() => { f.style.transition = ''; f.style.opacity = ''; }, 200);
+}
+
+async function runPhotoSession() {
+  $('#startBtn').disabled = true;
+  state.photos = [];
+  $('#shotBadge').classList.remove('hidden');
+
+  startRecording(); // rekam video mulai bersamaan dg sesi foto
+  await wait(500);  // jeda kecil agar rekaman "menangkap" awal pose
+
+  for (let shot = 1; shot <= 4; shot++) {
+    $('#shotNum').textContent = shot;
+    await runCountdown(state.timerSec);
+
+    // FLASH aktif: nyalakan torch fisik & screen flash lebih awal, lalu tunggu
+    // ~700ms agar auto-exposure kamera menyesuaikan cahaya sebelum jepret.
+    if (state.flashOn) {
+      await setTorch(true);
+      screenFlashOn();       // layar putih terang (isian cahaya utk kamera depan)
+      await wait(700);       // beri waktu kamera menyesuaikan terang → foto tak gelap
+    } else {
+      doFlash();             // efek kilat shutter saat flash mati
+    }
+
+    state.photos.push(capturePhoto());
+
+    if (state.flashOn) {
+      await wait(350);       // tahan cahaya sebentar setelah jepret
+      screenFlashOff();
+      await setTorch(false); // matikan torch lagi antar jepretan
+    }
+    await wait(700);         // jeda antar jepretan
+  }
+
+  await stopRecording(); // foto ke-4 selesai → hentikan video
+  $('#shotBadge').classList.add('hidden');
+  goToEditor();
+}
+$('#startBtn').addEventListener('click', runPhotoSession);
+
+// Pilihan durasi timer per foto.
+document.querySelectorAll('.timer-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.timer-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.timerSec = parseInt(btn.dataset.sec, 10);
+  });
+});
+
+/* =========================================================================
+   3–4. EDITOR: layout, warna, stiker
+   ========================================================================= */
+function goToEditor() {
+  $('#screen-camera').classList.add('hidden');
+  $('#screen-editor').classList.remove('hidden');
+  window.scrollTo(0,0);
+
+  // tanggal caption
+  $('#dateLabel').textContent = new Date().toLocaleDateString('id-ID',
+    { day:'numeric', month:'short', year:'numeric' });
+
+  // video balik layar
+  const bts = $('#btsVideo');
+  bts.src = URL.createObjectURL(state.videoBlob);
+
+  buildPalette();
+  applyFrameColor(COLORS[0].bg, COLORS[0].cap); // set default & sinkronkan video frame
+  state.originals = state.photos.slice(); // simpan salinan asli utk crop ulang
+  renderPhotos();
+}
+
+function renderPhotos() {
+  const grid = $('#photoGrid');
+  grid.innerHTML = '';
+  // Atur kolom sesuai layout
+  grid.style.gridTemplateColumns = state.layout === 'grid' ? '1fr 1fr' : '1fr';
+  state.photos.forEach((src, i) => {
+    const cell = document.createElement('div');
+    cell.className = 'relative overflow-hidden rounded-md bg-black/10 group';
+    cell.style.aspectRatio = '4/3';
+    const im = document.createElement('img');
+    im.src = src; im.className = 'w-full h-full object-cover';
+    cell.appendChild(im);
+
+    // tombol crop per foto (muncul saat hover / selalu tampak di sentuh)
+    const cropBtn = document.createElement('button');
+    cropBtn.className = 'photo-crop-btn absolute top-1.5 right-1.5 bg-black/60 hover:bg-amber-300 hover:text-stone-900 text-white text-[11px] font-semibold px-2 py-1 rounded-md transition';
+    cropBtn.textContent = '✂ Crop';
+    cropBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openPhotoCrop(i);
+    });
+    cell.appendChild(cropBtn);
+    grid.appendChild(cell);
+  });
+}
+
+// Buka modal crop untuk foto ke-i. Hasil crop menggantikan foto tsb.
+function openPhotoCrop(i) {
+  // Gunakan foto ASLI agar crop selalu dari sumber penuh (bisa di-crop ulang).
+  const original = state.originals[i];
+  openCropModal(original, null, (croppedDataUrl) => {
+    state.photos[i] = croppedDataUrl;
+    renderPhotos();
+  });
+}
+
+// Layout buttons
+document.querySelectorAll('.layout-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.layout-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.layout = btn.dataset.layout;
+    // frame lebih lebar untuk grid
+    $('#frame').style.width = state.layout === 'grid' ? '360px' : '320px';
+    renderPhotos();
+  });
+});
+
+// Palette
+function buildPalette() {
+  const pal = $('#palette'); pal.innerHTML = '';
+  COLORS.forEach((c, i) => {
+    const b = document.createElement('button');
+    b.className = 'swatch w-10 h-10 rounded-full border border-black/10 shadow' + (i===0?' active':'');
+    b.style.background = c.bg; b.title = c.name;
+    b.addEventListener('click', () => {
+      setActiveSwatch(b);
+      applyFrameColor(c.bg, c.cap); // warna caption preset sudah ditentukan
+    });
+    pal.appendChild(b);
+  });
+}
+
+function setActiveSwatch(el) {
+  document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+  if (el) el.classList.add('active');
+}
+
+// Terapkan warna frame. Jika captionColor tak diberikan, hitung otomatis
+// warna teks yg kontras (gelap utk background terang, terang utk gelap).
+function applyFrameColor(bg, cap) {
+  state.frameColor = bg;
+  state.captionColor = cap || contrastCaption(bg);
+  $('#frame').style.background = state.frameColor;
+  $('#frameCaption').style.color = state.captionColor;
+  // Frame video preview ikut mengikuti warna & warna caption yg sama.
+  $('#videoFrame').style.background = state.frameColor;
+  $('#videoCaption').style.color = state.captionColor;
+}
+
+// Hitung luminance untuk memilih warna caption yang terbaca.
+function contrastCaption(hex) {
+  const { r, g, b } = hexToRgb(hex);
+  const lum = (0.299*r + 0.587*g + 0.114*b) / 255;
+  // teks gelap semitransparan di bg terang, teks terang di bg gelap
+  return lum > 0.6 ? 'rgba(0,0,0,0.55)' : 'rgba(255,255,255,0.85)';
+}
+function hexToRgb(hex) {
+  const h = hex.replace('#','');
+  const n = h.length === 3 ? h.split('').map(c=>c+c).join('') : h;
+  return { r: parseInt(n.slice(0,2),16), g: parseInt(n.slice(2,4),16), b: parseInt(n.slice(4,6),16) };
+}
+const toHex = (v) => v.toString(16).padStart(2,'0');
+const rgbToHex = (r,g,b) => '#' + toHex(r) + toHex(g) + toHex(b);
+
+/* ---- COLOR WHEEL: input warna native --------------------------------- */
+$('#colorWheel').addEventListener('input', (e) => {
+  setActiveSwatch(null);           // lepas preset aktif
+  applyFrameColor(e.target.value); // caption dihitung otomatis
+  $('#wheelSwatch').style.background = e.target.value; // tunjukkan warna terpilih
+});
+
+/* ---- EYEDROPPER: ambil warna dari foto -------------------------------- */
+let eyedropActive = false;
+$('#eyedropBtn').addEventListener('click', async () => {
+  // Jika browser mendukung EyeDropper API (Chrome/Edge), pakai itu:
+  // bisa mengambil warna dari mana saja di layar, termasuk foto.
+  if (window.EyeDropper) {
+    try {
+      const res = await new window.EyeDropper().open();
+      setActiveSwatch(null);
+      applyFrameColor(res.sRGBHex);
+      $('#wheelSwatch').style.background = res.sRGBHex;
+      $('#colorWheel').value = res.sRGBHex;
+      return;
+    } catch { return; /* dibatalkan pengguna */ }
+  }
+  // Fallback (Safari/Firefox): mode klik-foto untuk sampling warna.
+  eyedropActive = !eyedropActive;
+  $('#eyedropHint').classList.toggle('hidden', !eyedropActive);
+  $('#eyedropBtn').classList.toggle('bg-amber-300', eyedropActive);
+  $('#eyedropBtn').classList.toggle('text-stone-900', eyedropActive);
+});
+
+// Fallback sampling: klik foto → baca 1 piksel via canvas.
+$('#photoGrid').addEventListener('click', (e) => {
+  if (!eyedropActive) return;
+  const img = e.target.closest('img');
+  if (!img) return;
+  const rect = img.getBoundingClientRect();
+  // Posisi klik relatif ke gambar → ke koordinat piksel sumber (perhatikan object-cover).
+  const c = document.createElement('canvas');
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  c.width = iw; c.height = ih;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  // pemetaan object-cover: cari skala penuh & offset
+  const scale = Math.max(rect.width/iw, rect.height/ih);
+  const dispW = iw*scale, dispH = ih*scale;
+  const offX = (rect.width - dispW)/2, offY = (rect.height - dispH)/2;
+  const px = Math.floor(((e.clientX - rect.left) - offX)/scale);
+  const py = Math.floor(((e.clientY - rect.top) - offY)/scale);
+  const cx = Math.max(0, Math.min(iw-1, px)), cy = Math.max(0, Math.min(ih-1, py));
+  const d = ctx.getImageData(cx, cy, 1, 1).data;
+  const hex = rgbToHex(d[0], d[1], d[2]);
+  setActiveSwatch(null);
+  applyFrameColor(hex);
+  $('#wheelSwatch').style.background = hex;
+  $('#colorWheel').value = hex;
+  // matikan mode setelah 1 pengambilan
+  eyedropActive = false;
+  $('#eyedropHint').classList.add('hidden');
+  $('#eyedropBtn').classList.remove('bg-amber-300','text-stone-900');
+});
+
+/* ---- STIKER: drag + resize (mouse & touch) ------------------------------ */
+$('#stickerInput').addEventListener('change', (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  // Proses satu per satu: buka modal crop untuk tiap file secara berurutan.
+  let idx = 0;
+  const next = () => {
+    if (idx >= files.length) return;
+    const reader = new FileReader();
+    reader.onload = () => openCropModal(reader.result, next);
+    reader.readAsDataURL(files[idx++]);
+  };
+  next();
+});
+
+/* ---- CROP MODAL: pilih area (rect) + bentuk (persegi / lingkaran) ------- */
+const cropState = { shape: 'rect', natW: 0, natH: 0, dispW: 0, dispH: 0, onDone: null, onResult: null };
+
+// onDone: dipanggil setelah selesai/batal (utk antrean file sticker).
+// onResult: bila diberikan → mode crop foto (hasil dikirim ke callback ini,
+//           tidak dijadikan sticker).
+function openCropModal(dataUrl, onDone, onResult) {
+  cropState.onDone = onDone;
+  cropState.onResult = onResult || null;
+  cropState.shape = 'rect';
+  const modal = $('#cropModal'), img = $('#cropImg'), stage = $('#cropStage');
+  // Judul modal menyesuaikan konteks.
+  $('#cropTitle').textContent = onResult ? 'Crop foto' : 'Crop stiker';
+  $('#cropApply').textContent = onResult ? 'Terapkan' : 'Tempel stiker';
+  // reset pilihan bentuk
+  document.querySelectorAll('.shape-btn').forEach(b => b.classList.toggle('active', b.dataset.shape === 'rect'));
+  $('#cropOvalRing').classList.add('hidden');
+
+  img.onload = () => {
+    cropState.natW = img.naturalWidth; cropState.natH = img.naturalHeight;
+    // Batasi ukuran tampilan agar muat di modal (maks 380px lebar / 400px tinggi).
+    const maxW = Math.min(380, window.innerWidth - 80), maxH = 400;
+    let dw = img.naturalWidth, dh = img.naturalHeight;
+    const scale = Math.min(maxW/dw, maxH/dh, 1);
+    dw = Math.round(dw*scale); dh = Math.round(dh*scale);
+    stage.style.width = dw+'px'; stage.style.height = dh+'px';
+    cropState.dispW = dw; cropState.dispH = dh;
+    // Kotak seleksi awal: 70% di tengah.
+    const bw = dw*0.7, bh = dh*0.7;
+    setBox((dw-bw)/2, (dh-bh)/2, bw, bh);
+    modal.classList.remove('hidden');
+  };
+  img.src = dataUrl;
+}
+
+const cropBox = () => $('#cropBox');
+function setBox(x, y, w, h) {
+  const b = cropBox();
+  // Jaga agar kotak tetap di dalam stage.
+  x = Math.max(0, Math.min(x, cropState.dispW - w));
+  y = Math.max(0, Math.min(y, cropState.dispH - h));
+  b.style.left = x+'px'; b.style.top = y+'px';
+  b.style.width = w+'px'; b.style.height = h+'px';
+  // Cincin oval mengikuti kotak bila bentuk = oval.
+  if (cropState.shape === 'oval') {
+    const r = $('#cropOvalRing');
+    r.style.left = x+'px'; r.style.top = y+'px';
+    r.style.width = w+'px'; r.style.height = h+'px';
+    r.style.borderRadius = '50%';
+  }
+}
+const boxRect = () => {
+  const b = cropBox();
+  return { x: b.offsetLeft, y: b.offsetTop, w: b.offsetWidth, h: b.offsetHeight };
+};
+
+// pointer relatif ke stage crop
+function cropPoint(e) {
+  const r = $('#cropStage').getBoundingClientRect();
+  const s = e.touches ? e.touches[0] : e;
+  return { x: s.clientX - r.left, y: s.clientY - r.top };
+}
+
+// --- geser kotak crop ---
+let cDrag = null;
+cropBox().addEventListener('pointerdown', (e) => {
+  if (e.target.classList.contains('cropH')) return; // resize ditangani terpisah
+  const p = cropPoint(e), r = boxRect();
+  cDrag = { ox: p.x - r.x, oy: p.y - r.y };
+  e.preventDefault();
+});
+// --- resize kotak crop lewat 4 sudut ---
+let cRez = null;
+document.querySelectorAll('.cropH').forEach(h => {
+  h.addEventListener('pointerdown', (e) => {
+    cRez = { corner: h.dataset.h, ...boxRect(), sx: cropPoint(e).x, sy: cropPoint(e).y };
+    e.preventDefault(); e.stopPropagation();
+  });
+});
+window.addEventListener('pointermove', (e) => {
+  if (cDrag) {
+    const p = cropPoint(e);
+    setBox(p.x - cDrag.ox, p.y - cDrag.oy, boxRect().w, boxRect().h);
+  } else if (cRez) {
+    const p = cropPoint(e);
+    let { x, y, w, h, corner } = cRez;
+    const dx = p.x - cRez.sx, dy = p.y - cRez.sy;
+    const MIN = 24;
+    if (corner.includes('e')) w = Math.max(MIN, cRez.w + dx);
+    if (corner.includes('s')) h = Math.max(MIN, cRez.h + dy);
+    if (corner.includes('w')) { w = Math.max(MIN, cRez.w - dx); x = cRez.x + (cRez.w - w); }
+    if (corner.includes('n')) { h = Math.max(MIN, cRez.h - dy); y = cRez.y + (cRez.h - h); }
+    setBox(x, y, w, h);
+  }
+});
+window.addEventListener('pointerup', () => { cDrag = null; cRez = null; });
+
+// pilih bentuk
+document.querySelectorAll('.shape-btn').forEach(b => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.shape-btn').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    cropState.shape = b.dataset.shape;
+    $('#cropOvalRing').classList.toggle('hidden', cropState.shape !== 'oval');
+    const r = boxRect(); setBox(r.x, r.y, r.w, r.h); // sinkronkan cincin oval
+  });
+});
+
+$('#cropCancel').addEventListener('click', () => {
+  $('#cropModal').classList.add('hidden');
+  if (cropState.onDone) cropState.onDone(); // lanjut ke file berikutnya (bila ada)
+});
+
+// Terapkan crop → hasilkan PNG transparan lalu tempel sebagai stiker.
+$('#cropApply').addEventListener('click', () => {
+  const r = boxRect();
+  // Skala dari koordinat tampilan ke piksel asli gambar.
+  const sx = r.x / cropState.dispW * cropState.natW;
+  const sy = r.y / cropState.dispH * cropState.natH;
+  const sw = r.w / cropState.dispW * cropState.natW;
+  const sh = r.h / cropState.dispH * cropState.natH;
+
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw); c.height = Math.round(sh);
+  const ctx = c.getContext('2d');
+
+  // Untuk bentuk oval: pakai clip elips agar sudut transparan.
+  if (cropState.shape === 'oval') {
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(c.width/2, c.height/2, c.width/2, c.height/2, 0, 0, Math.PI*2);
+    ctx.clip();
+  }
+  ctx.drawImage($('#cropImg'), sx, sy, sw, sh, 0, 0, c.width, c.height);
+  if (cropState.shape === 'oval') ctx.restore();
+
+  $('#cropModal').classList.add('hidden');
+  const out = c.toDataURL('image/png');
+  if (cropState.onResult) {
+    cropState.onResult(out);  // mode crop foto → kirim hasil ke pemanggil
+  } else {
+    addSticker(out);          // mode sticker → PNG transparan jadi stiker
+  }
+  if (cropState.onDone) cropState.onDone();
+});
+
+function addSticker(dataUrl) {
+  const frame = $('#frame');
+  const wrap = document.createElement('div');
+  wrap.className = 'sticker';
+  const startW = 90;
+  wrap.style.width = startW + 'px';
+  wrap.style.left = (frame.clientWidth/2 - startW/2) + 'px';
+  wrap.style.top  = (frame.clientHeight/2 - startW/2) + 'px';
+
+  const img = new Image();
+  img.src = dataUrl; img.draggable = false;
+  img.style.width = '100%'; img.style.display = 'block'; img.style.pointerEvents = 'none';
+
+  const handle = document.createElement('div'); handle.className = 'handle';
+  const rotateH = document.createElement('div'); rotateH.className = 'rotate'; rotateH.textContent = '↻';
+  const del = document.createElement('div'); del.className = 'del'; del.textContent = '×';
+
+  wrap.append(img, handle, rotateH, del);
+  frame.appendChild(wrap);
+
+  // 'angle' menyimpan rotasi dalam derajat (dipakai saat render ke canvas).
+  const st = { el: wrap, img, angle: 0 };
+  state.stickers.push(st);
+  selectSticker(st);
+
+  // Terapkan rotasi via CSS transform (titik pusat = tengah stiker).
+  const applyTransform = () => { wrap.style.transform = `rotate(${st.angle}deg)`; };
+  st.applyTransform = applyTransform;
+
+  // hitung rasio setelah gambar termuat (untuk canvas nanti)
+  img.onload = () => { st.ratio = img.naturalHeight / img.naturalWidth; };
+
+  // Hapus stiker. Pakai pointerdown (bukan click) supaya langsung merespons
+  // di mouse & sentuhan, dan stopPropagation mencegah drag ikut aktif.
+  const removeSticker = (ev) => {
+    ev.stopPropagation();
+    ev.preventDefault();
+    wrap.remove();
+    state.stickers = state.stickers.filter(s => s !== st);
+    if (state.selected === st) state.selected = null;
+  };
+  del.addEventListener('pointerdown', removeSticker);
+
+  // --- DRAG ---
+  let drag = null;
+  const onDown = (e) => {
+    // Jangan mulai drag bila menekan salah satu handle kontrol.
+    if (e.target === handle || e.target === rotateH || e.target === del) return;
+    selectSticker(st);
+    const p = point(e);
+    drag = { ox: p.x - wrap.offsetLeft, oy: p.y - wrap.offsetTop };
+    wrap.style.cursor = 'grabbing';
+    e.preventDefault();
+  };
+  const onMove = (e) => {
+    if (!drag) return;
+    const p = point(e);
+    wrap.style.left = (p.x - drag.ox) + 'px';
+    wrap.style.top  = (p.y - drag.oy) + 'px';
+  };
+  const onUp = () => { drag = null; wrap.style.cursor = 'grab'; };
+  wrap.addEventListener('mousedown', onDown);
+  wrap.addEventListener('touchstart', onDown, {passive:false});
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('touchmove', onMove, {passive:false});
+  window.addEventListener('mouseup', onUp);
+  window.addEventListener('touchend', onUp);
+
+  // --- RESIZE ---
+  let rez = null;
+  const rDown = (e) => {
+    selectSticker(st);
+    const p = point(e);
+    rez = { sx: p.x, sw: wrap.offsetWidth };
+    e.preventDefault(); e.stopPropagation();
+  };
+  const rMove = (e) => {
+    if (!rez) return;
+    const p = point(e);
+    const w = Math.max(30, rez.sw + (p.x - rez.sx));
+    wrap.style.width = w + 'px';
+    e.preventDefault();
+  };
+  const rUp = () => { rez = null; };
+  handle.addEventListener('mousedown', rDown);
+  handle.addEventListener('touchstart', rDown, {passive:false});
+  window.addEventListener('mousemove', rMove);
+  window.addEventListener('touchmove', rMove, {passive:false});
+  window.addEventListener('mouseup', rUp);
+  window.addEventListener('touchend', rUp);
+
+  // --- ROTATE ---
+  // Sudut dihitung dari pusat stiker ke posisi pointer, dikoreksi dgn offset
+  // awal supaya stiker tidak "melompat" saat mulai memutar.
+  let rot = null;
+  const center = () => {
+    const r = wrap.getBoundingClientRect();
+    return { cx: r.left + r.width/2, cy: r.top + r.height/2 };
+  };
+  const pointerAngle = (e) => {
+    const src = e.touches ? e.touches[0] : e;
+    const { cx, cy } = center();
+    return Math.atan2(src.clientY - cy, src.clientX - cx) * 180 / Math.PI;
+  };
+  const rotDown = (e) => {
+    selectSticker(st);
+    rot = { start: pointerAngle(e), base: st.angle };
+    e.preventDefault(); e.stopPropagation();
+  };
+  const rotMove = (e) => {
+    if (!rot) return;
+    st.angle = rot.base + (pointerAngle(e) - rot.start);
+    applyTransform();
+    e.preventDefault();
+  };
+  const rotUp = () => { rot = null; };
+  rotateH.addEventListener('mousedown', rotDown);
+  rotateH.addEventListener('touchstart', rotDown, {passive:false});
+  window.addEventListener('mousemove', rotMove);
+  window.addEventListener('touchmove', rotMove, {passive:false});
+  window.addEventListener('mouseup', rotUp);
+  window.addEventListener('touchend', rotUp);
+}
+
+// Koordinat pointer relatif ke #frame (mouse/touch seragam).
+function point(e) {
+  const rect = $('#frame').getBoundingClientRect();
+  const src = e.touches ? e.touches[0] : e;
+  return { x: src.clientX - rect.left, y: src.clientY - rect.top };
+}
+
+function selectSticker(st) {
+  state.selected = st;
+  document.querySelectorAll('.sticker').forEach(s => s.classList.remove('selected'));
+  st.el.classList.add('selected');
+}
+// klik area kosong → lepas seleksi
+$('#frame').addEventListener('mousedown', (e) => {
+  if (e.target === $('#frame') || e.target === $('#photoGrid')) {
+    document.querySelectorAll('.sticker').forEach(s => s.classList.remove('selected'));
+    state.selected = null;
+  }
+});
+
+$('#backBtn').addEventListener('click', () => {
+  // Bersihkan & kembali ke kamera
+  state.stickers.forEach(s => s.el.remove());
+  state.stickers = [];
+  $('#screen-editor').classList.add('hidden');
+  $('#screen-camera').classList.remove('hidden');
+  $('#startBtn').disabled = false;
+});
+
+/* =========================================================================
+   5. DOWNLOAD
+   ---------------------------------------------------------------------------
+   Video: direkam ulang di atas canvas berbingkai (warna frame + caption).
+   Foto : digambar ulang ke <canvas> beresolusi tinggi — background, foto,
+          caption, lalu stiker (dgn posisi & ukuran diskalakan dari layar).
+   ========================================================================= */
+
+// Download video BESERTA frame: putar rekaman asli ke <video> tersembunyi,
+// gambar tiap frame ke canvas yg sudah diberi background+caption, lalu
+// rekam ulang canvas itu menjadi video baru.
+$('#downloadVideo').addEventListener('click', async () => {
+  if (!state.videoBlob) return;
+  const btn = $('#downloadVideo');
+  const orig = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Menyiapkan video…';
+  try {
+    const blob = await renderFramedVideo();
+    const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+    triggerDownload(URL.createObjectURL(blob), `momentbooth-bts.${ext}`);
+  } catch (err) {
+    // Bila gagal (mis. browser tak mendukung captureStream), unduh versi polos.
+    const ext = state.videoBlob.type.includes('mp4') ? 'mp4' : 'webm';
+    triggerDownload(URL.createObjectURL(state.videoBlob), `momentbooth-bts.${ext}`);
+  } finally {
+    btn.disabled = false; btn.textContent = orig;
+  }
+});
+
+function renderFramedVideo() {
+  return new Promise((resolve, reject) => {
+    // 1) Sumber: putar rekaman asli di <video> off-screen (dengan audio).
+    const src = document.createElement('video');
+    src.src = URL.createObjectURL(state.videoBlob);
+    src.muted = true; src.playsInline = true; // bisukan speaker; audio tetap tertangkap ke rekaman
+
+    src.onloadedmetadata = () => {
+      const vw = src.videoWidth || 1280, vh = src.videoHeight || 720;
+      const pad = Math.round(vw * 0.05);        // tebal frame proporsional
+      const capH = Math.round(vw * 0.09);       // ruang caption bawah
+      const cw = vw + pad*2;
+      const ch = vh + pad*2 + capH;
+
+      // 2) Canvas komposit berbingkai.
+      const canvas = document.createElement('canvas');
+      canvas.width = cw; canvas.height = ch;
+      const ctx = canvas.getContext('2d');
+
+      // 3) Ambil stream video dari canvas + gabungkan audio dari rekaman asli.
+      const canvasStream = canvas.captureStream(30);
+      let audioTrack = null;
+      try {
+        const srcStream = src.captureStream ? src.captureStream() : src.mozCaptureStream();
+        audioTrack = srcStream.getAudioTracks()[0];
+        if (audioTrack) canvasStream.addTrack(audioTrack);
+      } catch { /* audio opsional */ }
+
+      const mime = pickMime();
+      const rec = new MediaRecorder(canvasStream, mime ? { mimeType: mime } : undefined);
+      const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      rec.onstop = () => resolve(new Blob(chunks, { type: rec.mimeType || 'video/webm' }));
+
+      // 4) Loop menggambar tiap frame ke canvas selama video diputar.
+      const draw = () => {
+        // background frame (warna sama dg frame foto)
+        ctx.fillStyle = state.frameColor;
+        ctx.fillRect(0, 0, cw, ch);
+        // frame video di dalam padding
+        if (state.mirror) {
+          // pertahankan orientasi mirror agar konsisten dg preview
+          ctx.save();
+          ctx.translate(pad + vw, pad);
+          ctx.scale(-1, 1);
+          ctx.drawImage(src, 0, 0, vw, vh);
+          ctx.restore();
+        } else {
+          ctx.drawImage(src, pad, pad, vw, vh);
+        }
+        // caption
+        ctx.fillStyle = state.captionColor;
+        ctx.textAlign = 'center';
+        ctx.font = `600 ${Math.round(vw*0.045)}px Fraunces, serif`;
+        ctx.fillText('Momentbooth · Behind the scenes', cw/2, vh + pad*2 + capH*0.35);
+        if (!src.ended) requestAnimationFrame(draw);
+      };
+
+      src.onplay = () => { rec.start(); draw(); };
+      src.onended = () => { setTimeout(() => rec.state !== 'inactive' && rec.stop(), 120); };
+      src.play().catch(reject);
+    };
+    src.onerror = () => reject(new Error('gagal memuat video'));
+  });
+}
+
+$('#downloadPhoto').addEventListener('click', renderAndDownloadPhoto);
+
+async function renderAndDownloadPhoto() {
+  const frameEl = $('#frame');
+  const SCALE = 3; // faktor supersampling untuk hasil tajam
+  const dispW = frameEl.clientWidth;
+  const dispH = frameEl.clientHeight;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = dispW * SCALE;
+  canvas.height = dispH * SCALE;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(SCALE, SCALE);
+
+  // 1) background frame
+  ctx.fillStyle = state.frameColor;
+  roundRect(ctx, 0, 0, dispW, dispH, 8); ctx.fill();
+
+  // 2) foto — hitung geometri yg sama persis dgn tampilan (padding 16, gap 12)
+  const pad = 16, gap = 12;
+  const innerW = dispW - pad*2;
+  await drawPhotos(ctx, pad, gap, innerW);
+
+  // 3) caption
+  const capEl = $('#frameCaption');
+  ctx.fillStyle = state.captionColor;
+  ctx.font = '600 13px Fraunces, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(capEl.textContent, dispW/2, dispH - 20);
+
+  // 4) stiker — posisi/ukuran/rotasi dari DOM (koordinat relatif ke frame).
+  //    Rotasi dilakukan di canvas dgn memindah origin ke pusat stiker,
+  //    memutar, lalu menggambar dari -w/2,-h/2 (sama seperti CSS rotate).
+  for (const st of state.stickers) {
+    const el = st.el;
+    const w = el.offsetWidth;
+    const h = st.ratio ? w * st.ratio : el.offsetHeight;
+    const cx = el.offsetLeft + w/2;   // pusat stiker
+    const cy = el.offsetTop  + h/2;
+    const img = await loadImg(st.img.src);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate((st.angle || 0) * Math.PI / 180);
+    ctx.drawImage(img, -w/2, -h/2, w, h);
+    ctx.restore();
+  }
+
+  const url = canvas.toDataURL('image/png');
+  triggerDownload(url, 'momentbooth.png');
+}
+
+// Gambar 4 foto sesuai layout, mempertahankan crop object-cover.
+function drawPhotos(ctx, pad, gap, innerW) {
+  const loads = state.photos.map(src => loadImg(src));
+  return Promise.all(loads).then(imgs => {
+    if (state.layout === 'grid') {
+      const cellW = (innerW - gap) / 2;
+      const cellH = cellW * 3/4; // aspect 4:3
+      const positions = [
+        [pad, pad], [pad+cellW+gap, pad],
+        [pad, pad+cellH+gap], [pad+cellW+gap, pad+cellH+gap],
+      ];
+      imgs.forEach((im, i) => coverDraw(ctx, im, positions[i][0], positions[i][1], cellW, cellH, 6));
+    } else {
+      const cellW = innerW;
+      const cellH = cellW * 3/4;
+      imgs.forEach((im, i) => coverDraw(ctx, im, pad, pad + i*(cellH+gap), cellW, cellH, 6));
+    }
+  });
+}
+
+// Menggambar gambar dengan efek object-cover + sudut membulat.
+function coverDraw(ctx, img, x, y, w, h, r) {
+  ctx.save();
+  roundRect(ctx, x, y, w, h, r); ctx.clip();
+  const ir = img.width / img.height, tr = w / h;
+  let sw, sh, sx, sy;
+  if (ir > tr) { sh = img.height; sw = sh*tr; sx = (img.width-sw)/2; sy = 0; }
+  else         { sw = img.width;  sh = sw/tr; sx = 0; sy = (img.height-sh)/2; }
+  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  ctx.restore();
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.arcTo(x+w, y, x+w, y+h, r);
+  ctx.arcTo(x+w, y+h, x, y+h, r);
+  ctx.arcTo(x, y+h, x, y, r);
+  ctx.arcTo(x, y, x+w, y, r);
+  ctx.closePath();
+}
+
+const loadImg = (src) => new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.src = src; });
+const drawImageAsync = (ctx, src, x, y, w, h) => loadImg(src).then(im => ctx.drawImage(im, x, y, w, h));
+
+function triggerDownload(url, filename) {
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+// ---- Boot ----------------------------------------------------------------
+initCamera();
+</script>
+</body>
+</html>
